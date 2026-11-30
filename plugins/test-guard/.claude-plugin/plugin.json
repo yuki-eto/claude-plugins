@@ -1,0 +1,6 @@
+{
+  "name": "test-guard",
+  "version": "1.0.0",
+  "description": "重いテスト（jest / vitest / node --test / npm test 系）が同時に複数動かないよう、実行中のテストがあれば止め、jest の worker 数を絞らせる",
+  "author": { "name": "yuki-eto" }
+}
