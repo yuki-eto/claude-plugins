@@ -13,7 +13,7 @@ Opus 司令塔 + Fable エスカレーション構成のプラグイン。
 | （メイン会話） | Opus | 司令塔。計画・設計判断・成果物の検証を担い、実作業は `coder` / `explorer` に委譲する。行き詰まったら `advisor` にエスカレーションする。 |
 | `coder` | Sonnet | 仕様が明確な実装・単純な修正・簡単なコード調査。Read / Edit / Write / Bash / Grep / Glob に加え、`explorer` 呼び出し用の Agent を持つ。 |
 | `explorer` | Haiku | コードベースの探索・検索専用。ファイルや関数の所在特定、使用箇所の洗い出し、依存関係の列挙などの機械的な調査。読み取り専用（Read / Grep / Glob / Bash）で、原因分析や設計判断はしない。メイン会話・`coder`・`advisor` のどこからでも呼び出せる。 |
-| `reviewer` | Opus | 引き継ぎ前の自動チェック役。実装が一段落した変更を点検し、仕様との食い違い・バグ・影響範囲・テスト不足を指摘する。Read / Grep / Glob / Bash と、`explorer` 呼び出し専用の Agent を持つ。ファイルは変更しない。判断しきれない箇所は「要精査」として返す。 |
+| `reviewer` | Opus | 引き継ぎ前の自動チェック役。実装が一段落した変更を点検し、仕様との食い違い・バグ・影響範囲・テスト不足に加え、仕様に裏付けのない暗黙の決定と、通ったテストが証明していない範囲も点検して指摘する。Read / Grep / Glob / Bash と、`explorer` 呼び出し専用の Agent を持つ。ファイルは変更しない。判断しきれない箇所は「要精査」として返す。 |
 | `advisor` | Fable | 読み取り専用の相談役。Read / Grep / Glob / Bash と、`explorer` 呼び出し専用の Agent を持つ。行き詰まった問題の根本原因と修正方針を返し、ファイルは変更しない。 |
 
 Agent ツールで委譲する際の `subagent_type` は、プラグインプレフィックス付きのフルネーム（`model-routing:coder` / `model-routing:explorer` / `model-routing:reviewer` / `model-routing:advisor`）で指定する必要があります。
@@ -43,7 +43,8 @@ main (Opus)                  計画・設計判断・成果物の検証
   - 「要精査」として返った箇所は、メイン会話が `advisor` に回す。
 - `coder → explorer` / `reviewer → explorer` / `advisor → explorer`: 作業に必要な機械的な探索。`coder` / `reviewer` / `advisor` が Agent ツールで呼び出せるのは `explorer` のみ。
 - `explorer` は読み取り専用で、どこから呼ばれても事実の報告に徹する。
-- `coder` は仕様外の判断が必要になったら作業を止めて呼び出し元に報告する。
+- `coder` は仕様外の判断が必要になったら作業を止めて呼び出し元に報告する。完了報告には、仕様に書かれておらず自分で決めたこと（無ければ「なし」）も含める。
+- `coder` の報告にある「自分で決めたこと」は、`reviewer` に渡して暗黙の決定の点検に使わせる。
 
 ## インストール
 

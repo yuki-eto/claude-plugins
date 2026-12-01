@@ -37,6 +37,11 @@
       "name": "session-title",
       "source": "./plugins/session-title",
       "description": "セッション名の先頭に [リポジトリ名]（リポジトリ外・フォルダ未選択なら [global]）を付ける UserPromptSubmit hook"
+    },
+    {
+      "name": "critical-thinking",
+      "source": "./plugins/critical-thinking",
+      "description": "エージェントに任せた変更を説明できるか確かめる /quiz コマンド（変更レポート + クイズ）"
     }
   ]
 }

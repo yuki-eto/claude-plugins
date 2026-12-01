@@ -1,0 +1,6 @@
+{
+  "name": "critical-thinking",
+  "version": "0.1.0",
+  "description": "エージェントに任せた作業の理解を自分で確かめるためのコマンド集。差分の変更レポートとクイズを出す /quiz",
+  "author": { "name": "yuki-eto" }
+}
