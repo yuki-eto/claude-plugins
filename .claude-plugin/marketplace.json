@@ -16,7 +16,7 @@
     {
       "name": "test-guard",
       "source": "./plugins/test-guard",
-      "description": "テストのコマンドを 1 つずつにし、jest の worker 数を絞らせて、重いテストの同時実行によるマシンの高負荷を防ぐ PreToolUse hook"
+      "description": "テストのコマンドを 1 つずつにし、jest の worker 数を絞らせ、テストと lint・ビルドなどの並列実行を止めて、重いテストの同時実行によるマシンの高負荷を防ぐ PreToolUse hook"
     },
     {
       "name": "godot-csharp",

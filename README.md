@@ -10,7 +10,7 @@
 | --- | --- |
 | [`model-routing`](./plugins/model-routing) | Opus 司令塔 + Fable エスカレーションのモデル振り分け構成 |
 | [`no-shell-edit`](./plugins/no-shell-edit) | Bash 経由のファイル書き換え（`sed -i` / リダイレクト / インライン python 等）を禁止し Edit / Write ツールへ誘導する |
-| [`test-guard`](./plugins/test-guard) | テストのコマンドを 1 つずつにし、jest の worker 数を絞らせて、重いテストの同時実行によるマシンの高負荷を防ぐ PreToolUse hook |
+| [`test-guard`](./plugins/test-guard) | テストのコマンドを 1 つずつにし、jest の worker 数を絞らせ、テストと lint・ビルドなどの並列実行を止めて、重いテストの同時実行によるマシンの高負荷を防ぐ PreToolUse hook |
 | [`godot-csharp`](./plugins/godot-csharp) | Godot 4.x (.NET/C#) で iOS/macOS 向けゲームを作るための指針 skill・新規プロジェクト作成コマンド（`/godot-new-project`）・サンドボックス用 dotnet フラグ警告 hook |
 | [`marp-slides`](./plugins/marp-slides) | 情報デザインの原則に沿って Marp でスライドを作るための指針 skill・テーマ雛形・デッキ作成/レビューコマンド・lint スクリプト |
 | [`tech-notes`](./plugins/tech-notes) | 作業中に得た技術的な知見を匿名化して個人用ノートリポジトリ `~/tech-notes` に記録する skill（`/note`） |

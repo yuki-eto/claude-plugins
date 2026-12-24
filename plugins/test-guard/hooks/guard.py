@@ -6,6 +6,8 @@
 
 1. テストのコマンドを流すとき、すでに別のテストが動いていれば deny する（1 つずつにする）。
 2. jest を直に呼ぶコマンドに worker 数の指定が無ければ deny し、付けて流し直させる。
+3. 1 つのコマンドの中でテストと別の重い処理（lint・型検査・ビルドなど）が `&` で同時に動くなら
+   deny し、順に流し直させる。
 
 - 判定は決定的（LLM は使わない）。標準ライブラリのみ。
 - 止める理由が無い場合は何も出力せず exit 0（allow は返さない）。
@@ -25,7 +27,7 @@ import re
 import shlex
 import subprocess
 import sys
-from typing import Optional
+from typing import NamedTuple, Optional
 
 DISABLE_ENV = "TEST_GUARD_DISABLE"
 MAX_REPORT = 3
@@ -37,6 +39,17 @@ RUNNERS = {"jest", "vitest"}
 SCRIPT_EXT_RE = re.compile(r"\.(mjs|cjs|js)$")
 LEADING_KEYWORDS = {"then", "do", "else", "if", "while", "until", "!", "{", "(", "time"}
 WORKER_FLAGS = {"-w", "-i", "--runInBand", "--maxWorkers"}
+HEAVY_SCRIPT_RE = re.compile(r"^(lint|typecheck|type-check|build|synth)(:.+)?$")
+HEAVY_SUBCOMMANDS = {"next": "build", "vite": "build", "cdk": "synth"}
+NPX_VALUE_FLAGS = {"-p", "--package", "-c", "--call"}
+PM_VALUE_FLAGS = {
+    "npm": {"--prefix", "-w", "--workspace"},
+    "pnpm": {"--filter", "-F", "-C", "--dir"},
+    "yarn": {"--cwd"},
+    "bun": {"--filter", "--cwd"},
+}
+PM_EXEC_SUBCOMMANDS = {"npm": {"exec"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec"}, "bun": {"x"}}
+HEREDOC_RE = re.compile(r"""<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([A-Za-z_][^\s;&|<>()]*))""")
 
 
 # ---------------------------------------------------------------------------
@@ -142,6 +155,13 @@ def classify(words: list[str]):
     if cmd in RUNNERS:
         return ("jest" if cmd == "jest" else "test", 0)
 
+    if cmd in PM_VALUE_FLAGS:
+        after = _skip_options(rest, PM_VALUE_FLAGS[cmd])
+        skipped = len(rest) - len(after)
+        if skipped:
+            hit = classify([words[0]] + after)
+            return (hit[0], hit[1] + skipped) if hit else None
+
     if cmd in ("npx", "bunx", "pnpm", "yarn", "npm"):
         offset = 1
         if cmd == "pnpm" and rest and rest[0] in ("exec", "dlx"):
@@ -179,8 +199,10 @@ def classify(words: list[str]):
             return None
         if TEST_SCRIPT_RE.match(args[0]):
             return ("test", 0)
-        if args[0] in ("run", "run-script") and len(args) > 1 and TEST_SCRIPT_RE.match(args[1]):
-            return ("test", 0)
+        if args[0] in ("run", "run-script"):
+            script = _skip_options(words[2:], PM_VALUE_FLAGS[cmd])
+            if script and TEST_SCRIPT_RE.match(script[0]):
+                return ("test", 0)
     return None
 
 
@@ -206,6 +228,272 @@ def has_worker_flag(words: list[str], runner_index: int) -> bool:
         if re.fullmatch(r"-w\d+", w):
             return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# 1 つのコマンドの中の並列
+# ---------------------------------------------------------------------------
+
+
+class Group(NamedTuple):
+    kind: str  # "(" か "{"
+    body: list  # [(AndOr, background), ...]。AndOr は str か Group の list
+
+
+class _Parser:
+    def __init__(self, command: str):
+        self.s = command
+        self.i = 0
+        self.heredocs: list[tuple[str, bool]] = []
+
+    def parse_list(self, closer: Optional[str] = None) -> list:
+        s = self.s
+        n = len(s)
+        result: list = []
+        andor: list = []
+        buf: list[str] = []
+        quote: Optional[str] = None
+        word_start = True
+        after_op = False  # 直前が && || | なら、次の改行では AndOr を終えない
+
+        def end_item():
+            text = "".join(buf).strip()
+            if text:
+                andor.append(text)
+            buf.clear()
+
+        def end_andor(background=False):
+            nonlocal andor, after_op
+            end_item()
+            if andor:
+                result.append((andor, background))
+                andor = []
+            after_op = False
+
+        def add_group(kind, end):
+            nonlocal after_op
+            andor.append(Group(kind, self.parse_list(end)))
+            after_op = False
+
+        while self.i < n:
+            c = s[self.i]
+            nxt = s[self.i + 1] if self.i + 1 < n else ""
+            self.i += 1
+            if quote:
+                if c == "\\" and quote == '"' and nxt:
+                    if nxt != "\n":
+                        buf.append(c + nxt)
+                    self.i += 1
+                elif c == "$" and quote == '"' and nxt == "(":
+                    self.i += 1
+                    add_group("(", ")")
+                    buf.append("_")
+                else:
+                    buf.append(c)
+                    if c == quote:
+                        quote = None
+            elif c == "\\" and nxt:
+                self.i += 1
+                if nxt != "\n":
+                    buf.append(c + nxt)
+                    word_start = False
+            elif c in "'\"":
+                quote = c
+                buf.append(c)
+                word_start = False
+            elif c == "#" and word_start:
+                end = s.find("\n", self.i)
+                self.i = n if end < 0 else end
+            elif c == "\n":
+                if self.heredocs:
+                    self._skip_heredocs()
+                if not (after_op and not "".join(buf).strip()):
+                    end_andor()
+                word_start = True
+            elif c == "(":
+                if buf and buf[-1] in ("$", "<", ">"):
+                    # 置換の中は今のコマンドより先に動くので、前の Item にして 1 文字だけ残す
+                    add_group("(", ")")
+                    buf[-1] = "_"
+                    word_start = False
+                else:
+                    end_item()
+                    add_group("(", ")")
+                    word_start = True
+            elif c == ")":
+                if closer == ")":
+                    break
+                end_andor()
+                word_start = True
+            elif c == "{" and word_start and nxt.isspace() and _at_command_head(buf):
+                end_item()
+                add_group("{", "}")
+                word_start = False
+            elif c == "}" and closer == "}" and word_start and _at_command_head(buf):
+                break
+            elif c == ";":
+                end_andor()
+                word_start = True
+            elif c == "|" or (c == "&" and nxt == "&"):
+                end_item()
+                if nxt == "|" or nxt == "&":
+                    self.i += 1
+                after_op = True
+                word_start = True
+            elif c == "&":
+                prev = s[self.i - 2] if self.i >= 2 else ""
+                if prev in ("<", ">") or nxt == ">":
+                    buf.append(c)
+                    word_start = False
+                else:
+                    end_andor(background=True)
+                    word_start = True
+            elif c == "<" and nxt == "<":
+                self._read_redirect(buf)
+                word_start = False
+            else:
+                buf.append(c)
+                word_start = c in " \t"
+        end_andor()
+        return result
+
+    def _read_redirect(self, buf: list[str]) -> None:
+        """`<<` で始まる `<<<` かヒアドキュメントの開始を読む。"""
+        start = self.i - 1
+        if self.s.startswith("<<<", start):
+            buf.append("<<<")
+            self.i = start + 3
+            return
+        m = HEREDOC_RE.match(self.s, start)
+        if not m:
+            buf.append("<<")
+            self.i = start + 2
+            return
+        delim = next(g for g in m.groups()[1:] if g is not None)
+        self.heredocs.append((delim, m.group(1) == "-"))
+        buf.append(m.group(0))
+        self.i = m.end()
+
+    def _skip_heredocs(self) -> None:
+        n = len(self.s)
+        for delim, strip_tabs in self.heredocs:
+            while self.i < n:
+                end = self.s.find("\n", self.i)
+                end = n if end < 0 else end
+                line = self.s[self.i : end]
+                self.i = end + 1
+                if (line.lstrip("\t") if strip_tabs else line) == delim:
+                    break
+        self.heredocs.clear()
+
+
+def _at_command_head(buf: list[str]) -> bool:
+    return all(w in LEADING_KEYWORDS for w in "".join(buf).split())
+
+
+def parse_command(command: str) -> list:
+    return _Parser(command).parse_list()
+
+
+def _is_heavy_bin(words: list[str]) -> bool:
+    if not words:
+        return False
+    name = os.path.basename(words[0])
+    if name == "eslint":
+        return True
+    if name == "tsc":
+        return not any(w in ("--watch", "-w") for w in words[1:])
+    return name in HEAVY_SUBCOMMANDS and words[1:2] == [HEAVY_SUBCOMMANDS[name]]
+
+
+def heavy_kind(words: list[str]) -> Optional[str]:
+    """strip_wrappers 後の語が、テストなら "test"、ほかの重い処理なら "heavy" を返す。"""
+    if not words:
+        return None
+    if classify(words):
+        return "test"
+    if "--watch" in words:
+        return None
+    cmd = os.path.basename(words[0])
+    heavy = _is_heavy_bin(words)
+    if cmd in ("npx", "bunx"):
+        heavy = _is_heavy_bin(_skip_options(words[1:], NPX_VALUE_FLAGS))
+    elif cmd in PM_VALUE_FLAGS:
+        rest = _skip_options(words[1:], PM_VALUE_FLAGS[cmd])
+        if not rest:
+            return None
+        if rest[0] in PM_EXEC_SUBCOMMANDS[cmd]:
+            heavy = _is_heavy_bin(_skip_options(rest[1:], NPX_VALUE_FLAGS))
+        elif rest[0] in ("run", "run-script"):
+            args = _skip_options(rest[1:], PM_VALUE_FLAGS[cmd])
+            heavy = bool(args and HEAVY_SCRIPT_RE.match(args[0]))
+        else:
+            heavy = bool(HEAVY_SCRIPT_RE.match(rest[0])) or (cmd in ("pnpm", "yarn") and _is_heavy_bin(rest))
+    return "heavy" if heavy else None
+
+
+def _words(simple: str) -> list[str]:
+    try:
+        words = shlex.split(simple, comments=False)
+    except ValueError:
+        return []
+    return strip_wrappers(words)
+
+
+def _heavy_items(andor: list) -> list[tuple[str, str]]:
+    found = []
+    for item in andor:
+        if isinstance(item, Group):
+            for inner, _ in item.body:
+                found += _heavy_items(inner)
+        else:
+            kind = heavy_kind(_words(item))
+            if kind:
+                found.append((kind, item))
+    return found
+
+
+def _walk_list(body: list, jobs: list, outside: list) -> Optional[tuple[str, str]]:
+    """jobs はこのシェルで終わりを待っていない裏の処理、outside は外のシェルで動いている処理。"""
+    for andor, background in body:
+        if background:
+            conflict = _walk_andor(andor, [], outside + jobs)
+            jobs.extend(_heavy_items(andor))
+        else:
+            conflict = _walk_andor(andor, jobs, outside)
+        if conflict:
+            return conflict
+    return None
+
+
+def _walk_andor(andor: list, jobs: list, outside: list) -> Optional[tuple[str, str]]:
+    for item in andor:
+        conflict = None
+        if isinstance(item, Group):
+            if item.kind == "{":
+                conflict = _walk_list(item.body, jobs, outside)
+            else:
+                inner: list = []
+                conflict = _walk_list(item.body, inner, outside + jobs)
+                jobs.extend(inner)
+        else:
+            words = _words(item)
+            if words and words[0] == "wait":
+                jobs.clear()
+                continue
+            kind = heavy_kind(words)
+            if kind:
+                for other_kind, other in outside + jobs:
+                    if "test" in (kind, other_kind):
+                        return (other, item)
+        if conflict:
+            return conflict
+    return None
+
+
+def find_parallel_conflict(command: str) -> Optional[tuple[str, str]]:
+    """テストと別の重い処理が同時に動くなら、その 2 つのコマンドを返す。"""
+    return _walk_list(parse_command(command), [], [])
 
 
 # ---------------------------------------------------------------------------
@@ -319,8 +607,25 @@ def worker_reason(words: list[str], runner_index: int) -> str:
     )
 
 
+def parallel_reason(first: str, second: str) -> str:
+    return (
+        "このコマンドはテストと別の重い処理が同時に動くため、流さない。\n"
+        f"- {first[:CMD_HEAD_LEN]}\n- {second[:CMD_HEAD_LEN]}\n"
+        "テストとほかの重い処理（lint・型検査・ビルドなど）は 1 つずつ順に流す。"
+        "直し方の例: `pnpm lint && pnpm test`（前が失敗しても続けるなら `;` でつなぐ）。"
+        "別々の Bash コマンドに分けて同時に流すのも避ける。"
+    )
+
+
 def evaluate(command: str, ps_lines_fn=read_ps, self_pid: Optional[int] = None, cwd_of=process_cwd) -> Optional[str]:
     """止める理由を返す。止めないなら None。"""
+    try:
+        conflict = find_parallel_conflict(command)
+    except Exception:
+        conflict = None
+    if conflict:
+        return parallel_reason(*conflict)
+
     segments = find_test_segments(command)
     if not segments:
         return None

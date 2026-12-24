@@ -1,5 +1,5 @@
 {
-  "description": "テストのコマンドを 1 つずつにし、jest の worker 数を絞らせる（実行中のテストがあれば deny、--maxWorkers 無しの jest は deny）",
+  "description": "テストのコマンドを 1 つずつにし、jest の worker 数を絞らせる（実行中のテストがあれば deny、--maxWorkers 無しの jest は deny、1 つのコマンドでテストと別の重い処理を & で同時に動かすのは deny）",
   "hooks": {
     "PreToolUse": [
       {
